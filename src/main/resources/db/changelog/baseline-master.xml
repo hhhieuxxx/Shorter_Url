@@ -8,5 +8,6 @@
     <include file="V1__create_db.sql" relativeToChangelogFile="true"/>
     <include file="V2__create_batch_tables.sql" relativeToChangelogFile="true"/>
     <include file="V3__add_url_fields.sql" relativeToChangelogFile="true"/>
+    <include file="V4__seed_sample_data.sql" relativeToChangelogFile="true"/>
 
 </databaseChangeLog>

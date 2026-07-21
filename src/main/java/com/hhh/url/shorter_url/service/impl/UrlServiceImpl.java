@@ -132,8 +132,9 @@ public class UrlServiceImpl implements UrlService {
 
     @Override
     public String redirect(String code) {
-        String key = shortUrlKey(code);
 
+        // Cache-first check
+        String key = shortUrlKey(code);
         Object cached = null;
         try {
             cached = redisTemplate.opsForValue().get(key);
