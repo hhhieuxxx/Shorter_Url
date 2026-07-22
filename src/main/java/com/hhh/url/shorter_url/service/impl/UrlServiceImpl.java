@@ -28,15 +28,17 @@ import org.springframework.data.domain.Pageable;
 import org.springframework.data.redis.core.RedisTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.util.StringUtils;
 
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
 import java.time.LocalDateTime;
+import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.TimeUnit;
 
-import static com.hhh.url.shorter_url.util.CacheKeyConstant.*;
+import static com.hhh.url.shorter_url.util.CacheKeyHelper.*;
 import static com.hhh.url.shorter_url.util.Constant.TEMPLATE_FILE;
 import static com.hhh.url.shorter_url.util.Constant.URL_LOCAL;
 
@@ -53,20 +55,20 @@ public class UrlServiceImpl implements UrlService {
     private final RedisTemplate<String, Object> redisTemplate;
 
 
-    @Value("classpath:/static/"+TEMPLATE_FILE)
+    @Value("classpath:/static/" + TEMPLATE_FILE)
     private Resource resource;
 
     @EventListener(ApplicationReadyEvent.class)
-    public void initTempate(){
-        if(!resource.exists()){
-            log.warn("Template file {} does not exist",resource);
+    public void initTempate() {
+        if (!resource.exists()) {
+            log.warn("Template file {} does not exist", resource);
             return;
         }
         try {
             byte[] localContent = resource.getInputStream().readAllBytes();
             boolean hasUploaded = objectStorageService.verifyObject(TEMPLATE_FILE);
 
-            if(!hasUploaded){
+            if (!hasUploaded) {
                 log.info("Template file not found in storage, uploading...");
                 objectStorageService.uploadObject(TEMPLATE_FILE, localContent);
             } else {
@@ -77,7 +79,7 @@ public class UrlServiceImpl implements UrlService {
                     objectStorageService.uploadObject(TEMPLATE_FILE, localContent);
                 }
             }
-        }catch (Exception e){
+        } catch (Exception e) {
             log.error("Fail to initialize template file: {}", e.getMessage());
         }
     }
@@ -90,43 +92,47 @@ public class UrlServiceImpl implements UrlService {
     @Override
     @Transactional
     public UrlResponse create(UrlRequest request) {
-        boolean hasAlias = request.getCustomAlias() != null && !request.getCustomAlias().isBlank();
+        String originalUrl = request.getOriginalUrl();
+        String customAlias = request.getCustomAlias();
 
-        if (!hasAlias) {
-            // Case A: same originalUrl, no custom alias → reuse existing record
-            Optional<Url> existing = urlRepository.findByOriginalUrlAndCustomAliasIsNull(request.getOriginalUrl());
-            if (existing.isPresent()) {
-                return urlMapper.toResponse(existing.get());
+        if (StringUtils.hasText(customAlias)) {
+            Optional<Url> existedUrl = urlRepository.findByCustomAlias(customAlias);
+
+            if (existedUrl.isPresent()) {
+                Url existing = existedUrl.get();
+                // same Url + same Alias
+                if (existing.getOriginalUrl().equals(originalUrl)) {
+                    renewIfExpired(existing);
+                    return urlMapper.toResponse(existing);
+                }
+                // diff url + same alias -> reject
+                throw new BadRequestException("Custom alias already in use");
+            } else {
+                Url entity = Url.createNew(originalUrl, URL_LOCAL, request.getDescription(), request.getTags(), customAlias);
+                try {
+                    urlRepository.save(entity);
+                } catch (DataIntegrityViolationException ex) {
+                    throw new BadRequestException("Custom alias already in use");
+                }
+
+                cacheUrl(entity);
+                return urlMapper.toResponse(entity);
             }
         } else {
-            // Case B: same originalUrl + same custom alias → reuse existing record
-            Optional<Url> existing = urlRepository.findByOriginalUrlAndCustomAlias(
-                    request.getOriginalUrl(), request.getCustomAlias());
+            Optional<Url> existing = urlRepository.findByOriginalUrlAndCustomAliasIsNull(request.getOriginalUrl());
             if (existing.isPresent()) {
-                return urlMapper.toResponse(existing.get());
+                Url entity = existing.get();
+                renewIfExpired(entity);
+                return urlMapper.toResponse(entity);
             }
-            // Case C (different originalUrl, alias taken) → caught below by unique constraint
-            // Case D (same originalUrl, new alias) → falls through to insert
-        }
+            Url entity = Url.createNew(originalUrl, URL_LOCAL, request.getDescription(), request.getTags(), customAlias);
+            urlRepository.save(entity);
 
-        Url entity = new Url();
-        entity.setOriginalUrl(request.getOriginalUrl());
-        entity.setDomain(URL_LOCAL);
-        entity.setExpiredAt(LocalDateTime.now().plus(Duration.ofDays(5)));
-        entity.setDescription(request.getDescription());
-        entity.setTags(request.getTags());
-        try {
+            String shortCode = base62Service.generateShortCode(entity.getId());
+            entity.setShortCode(shortCode);
             urlRepository.save(entity);
-            if (hasAlias) {
-                entity.setShortCode(request.getCustomAlias());
-                entity.setCustomAlias(request.getCustomAlias());
-            } else {
-                entity.setShortCode(base62Service.generateShortCode(entity.getId()));
-            }
-            urlRepository.save(entity);
+            cacheUrl(entity);
             return urlMapper.toResponse(entity);
-        } catch (DataIntegrityViolationException ex) {
-            throw new BadRequestException("Custom alias already in use");
         }
     }
 
@@ -164,7 +170,7 @@ public class UrlServiceImpl implements UrlService {
         }
 
         Url entity = optional.get();
-        if (entity.getExpiredAt() != null && entity.getExpiredAt().isBefore(LocalDateTime.now())) {
+        if (entity.isExpired()) {
             throw new UrlExpiredException("URL has expired");
         }
 
@@ -180,19 +186,6 @@ public class UrlServiceImpl implements UrlService {
         }
 
         return entity.getOriginalUrl();
-    }
-
-    private Duration computeTtl(LocalDateTime expiredAt) {
-        if (expiredAt == null) {
-            return Duration.ofHours(DEFAULT_TTL_HOURS);
-        }
-        Duration remaining = Duration.between(LocalDateTime.now(), expiredAt);
-        if (remaining.isNegative() || remaining.isZero()) {
-            return Duration.ofSeconds(1);
-        }
-        return remaining.compareTo(Duration.ofHours(DEFAULT_TTL_HOURS)) < 0
-                ? remaining
-                : Duration.ofHours(DEFAULT_TTL_HOURS);
     }
 
     @Override
@@ -255,12 +248,52 @@ public class UrlServiceImpl implements UrlService {
 
     @Override
     public TemplateFileResponse getTemplate() {
-        PreSignResponse response = objectStorageService.generatePresignedUrl(TEMPLATE_FILE,"GET");
+        PreSignResponse response = objectStorageService.generatePresignedUrl(TEMPLATE_FILE, "GET");
         return TemplateFileResponse.builder()
                 .preSignUrl(response.getPreSignUrl())
                 .fileName(TEMPLATE_FILE)
                 .description("Template for import bulk link")
                 .expireAt(response.getExpireAt())
                 .build();
+    }
+
+
+    private void cacheUrl(Url entity) {
+        UrlCacheEntry entry = UrlCacheEntry.builder()
+                .originalUrl(entity.getOriginalUrl())
+                .expiredAt(entity.getExpiredAt())
+                .build();
+        Duration ttl = computeTtl(entity.getExpiredAt());
+        try {
+            redisTemplate.opsForValue().set(shortUrlKey(entity.getShortCode()), entry, ttl.toSeconds(), TimeUnit.SECONDS);
+        } catch (Exception e) {
+            log.warn("Redis write failed, cache not populated for new url [{}]: {}", e.getClass().getSimpleName(), e.getMessage());
+        }
+    }
+
+    private void renewIfExpired(Url entity) {
+        if (!entity.isExpired()) {
+            return;
+        }
+        entity.renewExpiry();
+        urlRepository.save(entity);
+        try {
+            redisTemplate.delete(shortUrlKey(entity.getShortCode()));
+        } catch (Exception e) {
+            log.warn("Redis delete failed while renewing expired url, stale entry may remain [{}]: {}", e.getClass().getSimpleName(), e.getMessage());
+        }
+    }
+
+    private Duration computeTtl(LocalDateTime expiredAt) {
+        if (expiredAt == null) {
+            return Duration.ofHours(DEFAULT_TTL_HOURS);
+        }
+        Duration remaining = Duration.between(LocalDateTime.now(), expiredAt);
+        if (remaining.isNegative() || remaining.isZero()) {
+            return Duration.ofSeconds(1);
+        }
+        return remaining.compareTo(Duration.ofHours(DEFAULT_TTL_HOURS)) < 0
+                ? remaining
+                : Duration.ofHours(DEFAULT_TTL_HOURS);
     }
 }

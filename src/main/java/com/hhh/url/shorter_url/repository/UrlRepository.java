@@ -20,4 +20,6 @@ public interface UrlRepository extends JpaRepository<Url, Long> {
     List<Url> findByOriginalUrlInAndCustomAliasIsNull(Collection<String> originalUrls);
     // Batch Case B/C: bulk lookup by alias
     List<Url> findByCustomAliasIn(Collection<String> aliases);
+
+    Optional<Url> findByCustomAlias(String alias);
 }

@@ -4,6 +4,7 @@ import jakarta.persistence.*;
 import lombok.Getter;
 import lombok.Setter;
 
+import java.time.Duration;
 import java.time.LocalDateTime;
 
 @Getter
@@ -11,6 +12,8 @@ import java.time.LocalDateTime;
 @Entity
 @Table(name = "urls")
 public class Url extends BaseEntity {
+
+    private static final Duration DEFAULT_EXPIRY = Duration.ofDays(5);
 
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)
@@ -37,4 +40,26 @@ public class Url extends BaseEntity {
 
     @Column(name = "tags", columnDefinition = "TEXT")
     private String tags;
+
+    public static Url createNew(String originalUrl, String domain, String description, String tags, String customAlias) {
+        Url url = new Url();
+        url.originalUrl = originalUrl;
+        url.domain = domain;
+        url.expiredAt = LocalDateTime.now().plus(DEFAULT_EXPIRY);
+        url.description = description;
+        url.customAlias = customAlias;
+        url.tags = tags;
+        if (customAlias != null && !customAlias.isBlank()) {
+            url.shortCode = customAlias;
+        }
+        return url;
+    }
+
+    public boolean isExpired() {
+        return expiredAt != null && expiredAt.isBefore(LocalDateTime.now());
+    }
+
+    public void renewExpiry() {
+        this.expiredAt = LocalDateTime.now().plus(DEFAULT_EXPIRY);
+    }
 }

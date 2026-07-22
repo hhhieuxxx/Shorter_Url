@@ -29,7 +29,7 @@ Spring Boot 3.5 / Java 17 URL shortening service with AWS S3 integration, Redis 
 - **mapper/** — MapStruct mappers (`UrlMapper`) for entity↔DTO conversion.
 - **exception/** — `GlobalExceptionHandler` (@RestControllerAdvice) catches `ResourceNotFoundException` (404), `BadRequestException` (400), and `UrlExpiredException` (410 Gone). `UrlExpiredException` is thrown when a URL exists but its `expiredAt` is in the past.
 - **common/** — `ApiResponse<T>` wraps all API responses uniformly; `AuditConfig` enables JPA auditing.
-- **util/** — `Base62Code`/`Base62Service` for short-code generation; `CacheKeyConstant` holds Redis key-building and TTL/sentinel constants.
+- **util/** — `Base62Code`/`Base62Service` for short-code generation; `CacheKeyHelper` holds Redis key-building and TTL/sentinel constants.
 
 ### Key flows
 
@@ -42,7 +42,7 @@ Spring Boot 3.5 / Java 17 URL shortening service with AWS S3 integration, Redis 
 **S3 / template:** On `ApplicationReadyEvent`, `UrlServiceImpl` checks if the template file (`classpath:/static/import_sample.xlsx`) exists in S3 and uploads or updates it if the SHA-256 hash differs. The template download endpoint (`GET /api/v1/urls/template`) returns a presigned GET URL valid for 15 minutes.
 
 **Redis caching (fail-open):** Two independent cache regions, both in `UrlServiceImpl`:
-- `url_redirect` is populated/read **manually** via `RedisTemplate` (not `@Cacheable`) so that not-found lookups can also be cached — a `NULL_SENTINEL` value is written on a DB miss with a short TTL (`NULL_TTL_MINUTES`), while a real hit is cached as a `UrlCacheEntry` with a TTL capped by `DEFAULT_TTL_HOURS` and clamped to the URL's own `expiredAt` (see `computeTtl`). Keys are built with `CacheKeyConstant.shortUrlKey()`.
+- `url_redirect` is populated/read **manually** via `RedisTemplate` (not `@Cacheable`) so that not-found lookups can also be cached — a `NULL_SENTINEL` value is written on a DB miss with a short TTL (`NULL_TTL_MINUTES`), while a real hit is cached as a `UrlCacheEntry` with a TTL capped by `DEFAULT_TTL_HOURS` and clamped to the URL's own `expiredAt` (see `computeTtl`). Keys are built with `CacheKeyHelper.shortUrlKey()`.
 - `url_details` (keyed by numeric id) uses standard `@Cacheable`/`@CacheEvict` annotations on `getById()`/`update()`/`delete()`.
 - Every manual `redisTemplate` call (`redirect()`'s get/set, `update()`/`delete()`'s delete) is wrapped in try/catch that logs a WARN and falls through to Postgres — Redis is a best-effort optimization, never a hard dependency for reads or writes. When touching this code, preserve that fail-open behavior; a design note for it lives in `docs/superpowers/specs/2026-04-21-redis-fallback-design.md`.
 
