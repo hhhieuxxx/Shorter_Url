@@ -51,6 +51,12 @@ app:
     secret-key: ${SHORTENER_SECRET_KEY}
     charset: "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
     min-length: 6
+  auth:
+    issuer-uri: ${COGNITO_ISSUER_URI}
+    jwks-uri: ${COGNITO_JWKS_URI}
+    client-id: ${COGNITO_CLIENT_ID}
+    cors:
+      allowed-origins: ${CORS_ALLOWED_ORIGINS:http://localhost:3000}
 
 management:
   endpoints:
